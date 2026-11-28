@@ -226,6 +226,7 @@ describe('continuation release matching', () => {
     .map(normaliseTitle)
     .filter((t) => normaliseTitle(newPantyAndStocking.imdb!.title!) !== t);
   const continuation: AnimeContinuation = {
+    continues: true,
     entryEpisode: 1,
     ownTitles: own,
     relatedTitles: [...originalTitles].map(normaliseTitle),
@@ -293,6 +294,60 @@ describe('continuation release matching', () => {
         ...continuation,
         laterSeason: false,
       }),
+      undefined
+    );
+  });
+});
+
+describe("the parent show's release matching", () => {
+  // tt1727444:1:1 resolves to the 2010 show, whose sibling is the sequel
+  const ownTitles = originalTitles.map(normaliseTitle);
+  const continuation: AnimeContinuation = {
+    continues: false,
+    entryEpisode: 1,
+    ownTitles,
+    relatedTitles: [
+      newPantyAndStocking.title!,
+      ...newPantyAndStocking.synonyms!,
+    ]
+      .map(normaliseTitle)
+      .filter((title) => !ownTitles.includes(title)),
+    laterSeason: false,
+    year: 2010,
+  };
+  const verdict = (
+    title: string,
+    release: { seasons?: number[]; episodes?: number[]; year?: string }
+  ) =>
+    matchContinuationRelease(
+      release,
+      getContinuationSide(normaliseTitle(title), continuation, 0.85),
+      continuation
+    );
+
+  it("drops the sequel's releases in its own numbering", () => {
+    assert.equal(
+      verdict('New Panty And Stocking With Garterbelt', {
+        seasons: [1],
+        episodes: [1],
+      }),
+      false
+    );
+    assert.equal(verdict('New Panty and Stocking', { episodes: [1] }), false);
+    assert.equal(verdict('New PANTY & STOCKING with GARTERBELT', {}), false);
+  });
+
+  it("leaves the show's own releases to the usual checks", () => {
+    for (const title of [
+      'Panty & Stocking with Garterbelt',
+      'Panty and Stocking with Garterbelt',
+      'Panty & Stocking',
+    ]) {
+      assert.equal(verdict(title, { seasons: [1], episodes: [1] }), undefined);
+      assert.equal(verdict(title, {}), undefined);
+    }
+    assert.equal(
+      verdict('New Panty and Stocking', { episodes: [1], year: '2010' }),
       undefined
     );
   });

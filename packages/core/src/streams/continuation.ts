@@ -1,8 +1,9 @@
 /**
- * Season/episode matching for anime entries that continue a show they share
- * ids with. Such a request is resolved in the parent show's numbering, while
+ * Season/episode matching for anime entries that share show ids with other
+ * entries. A continuation is resolved in the parent show's numbering, while
  * releases named after the entry itself count from its own first episode, and
- * the parent show's titles also name its earlier seasons.
+ * the parent show's titles also name its earlier seasons. The parent show, in
+ * turn, is often named in its sequels' titles, whose releases count from 1 too.
  */
 import { ratio } from 'fuzzball';
 import type { AnimeContinuation } from './context.js';
@@ -31,9 +32,10 @@ export function getContinuationSide(
   if (!title) return undefined;
   const own = bestScore(title, continuation.ownTitles);
   const related = bestScore(title, continuation.relatedTitles);
-  if (own > related && own / 100 >= threshold) return 'own';
-  if (related >= own && related / 100 >= threshold) return 'related';
-  return undefined;
+  // a continuation gives way to its parent show on a tie, the show does not
+  const ownWins = continuation.continues ? own > related : own >= related;
+  if (ownWins) return own / 100 >= threshold ? 'own' : undefined;
+  return related / 100 >= threshold ? 'related' : undefined;
 }
 
 export interface ContinuationRelease {
@@ -46,7 +48,10 @@ function yearOverlaps(year: string | undefined, target?: number): boolean {
   if (!year || target === undefined) return false;
   const [start, end] = year.split('-').map(Number);
   if (Number.isNaN(start)) return false;
-  return start <= target && (Number.isNaN(end) ? start : end) >= target;
+  return (
+    start <= target &&
+    (end === undefined || Number.isNaN(end) ? start : end) >= target
+  );
 }
 
 /**
@@ -58,6 +63,8 @@ function yearOverlaps(year: string | undefined, target?: number): boolean {
  * - Under the parent show's title, a release with no season, episode or year
  *   to place it is a batch of the earlier seasons when the entry falls past
  *   the first.
+ * - For the parent show itself, a release under a sequel's title belongs to
+ *   the sequel, unless its year places it in the show.
  */
 export function matchContinuationRelease(
   release: ContinuationRelease,
@@ -65,6 +72,11 @@ export function matchContinuationRelease(
   continuation: AnimeContinuation
 ): boolean | undefined {
   if (!side) return undefined;
+  if (!continuation.continues) {
+    return side === 'related' && !yearOverlaps(release.year, continuation.year)
+      ? false
+      : undefined;
+  }
   const seasons = release.seasons ?? [];
   const episodes = release.episodes ?? [];
   if (side === 'own') {
