@@ -30,6 +30,11 @@ import { formatBitrate, formatBytes } from '../formatters/utils.js';
 import { iso6391ToLanguage, languageToCode } from '../utils/languages.js';
 import { ReleaseDate } from '../metadata/tmdb.js';
 import { StreamContext, ExtendedMetadata } from './context.js';
+import {
+  getContinuationSide,
+  matchContinuationRelease,
+  type ContinuationSide,
+} from './continuation.js';
 
 const logger = createLogger('filterer');
 
@@ -1141,6 +1146,30 @@ class StreamFilterer {
       return overlaps(requestedYearRange[0], requestedYearRange[1]);
     };
 
+    const continuation = isAnime ? requestedMetadata?.continuation : undefined;
+    const continuationSides = new Map<string, ContinuationSide | undefined>();
+    const getStreamContinuationSide = (stream: ParsedStream) => {
+      if (!continuation || !stream.parsedFile?.title) return undefined;
+      const title = normaliseTitle(
+        preprocessTitle(
+          stream.parsedFile.title,
+          [stream.filename, stream.folderName],
+          requestedTitleStrings
+        )
+      );
+      if (!continuationSides.has(title)) {
+        continuationSides.set(
+          title,
+          getContinuationSide(
+            title,
+            continuation,
+            titleMatchingOptions.similarityThreshold ?? 0.85
+          )
+        );
+      }
+      return continuationSides.get(title);
+    };
+
     const performSeasonEpisodeMatch = (stream: ParsedStream) => {
       const seasonEpisodeMatchingOptions = this.userData.seasonEpisodeMatching;
       if (
@@ -1192,6 +1221,15 @@ class StreamFilterer {
         requestedMetadata?.episodeAirDates?.length
       ) {
         return requestedMetadata.episodeAirDates.includes(parsedDate);
+      }
+
+      if (continuation && stream.parsedFile) {
+        const verdict = matchContinuationRelease(
+          stream.parsedFile,
+          getStreamContinuationSide(stream),
+          continuation
+        );
+        if (verdict !== undefined) return verdict;
       }
 
       let seasons = stream.parsedFile?.seasons;

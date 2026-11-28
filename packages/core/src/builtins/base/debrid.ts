@@ -23,6 +23,7 @@ import {
 } from '../../utils/index.js';
 import { config as appConfig } from '../../config/index.js';
 import { findHashes } from '../../torrent/metainfo/index.js';
+import { verifyAnimeImdbMapping } from '../../metadata/anime-mapping.js';
 import {
   BuiltinDebridServices,
   PlaybackInfo,
@@ -636,7 +637,7 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
   ): Promise<SearchMetadata> {
     const start = Date.now();
 
-    const animeEntry = await AnimeDatabase.getInstance().getEntryById(
+    let animeEntry = await AnimeDatabase.getInstance().getEntryById(
       parsedId.type,
       parsedId.value,
       parsedId.season ? Number(parsedId.season) : undefined,
@@ -649,13 +650,16 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
     // Update season from anime entry if available
     if (animeEntry && !parsedId.season) {
       enrichParsedIdWithAnimeEntry(parsedId, animeEntry);
+      animeEntry = await verifyAnimeImdbMapping(parsedId, animeEntry);
     }
 
     const metadata = await new MetadataService({
       tmdbAccessToken: this.userData.tmdbReadAccessToken,
       tmdbApiKey: this.userData.tmdbApiKey,
       tvdbApiKey: this.userData.tvdbApiKey,
-    }).getMetadata(parsedId, type === 'movie' ? 'movie' : 'series');
+    }).getMetadata(parsedId, type === 'movie' ? 'movie' : 'series', {
+      animeEntry,
+    });
 
     // Calculate absolute episode if needed
     let absoluteEpisode: number | undefined;

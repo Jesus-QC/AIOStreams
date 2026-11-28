@@ -7,7 +7,10 @@ export {
   getSeasonFromSynonyms,
   getTmdbEpisode,
   getTvdbEpisode,
+  isContinuationEntry,
+  reconcileImdbMapping,
 } from './enrich.js';
+export type { ImdbVideo } from './enrich.js';
 export type {
   AnimeEntry,
   AnimeEntryMappings,
