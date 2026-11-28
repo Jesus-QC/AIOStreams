@@ -1,6 +1,7 @@
 import { PARSE_REGEX } from './regex.js';
 import { ParsedFile } from '../db/schemas.js';
 import { parseTorrentTitleCached } from './title.js';
+import { splitSubtitleLanguages } from './subtitles.js';
 import { RESOLUTIONS } from '../utils/constants.js';
 import { mapLanguageCode, convertLangCodeToName } from '../utils/languages.js';
 
@@ -92,6 +93,11 @@ function titleRegex(parsedTitle: string): RegExp {
 class FileParser {
   static parse(filename: string): ParsedFile {
     const parsed = parseTorrentTitleCached(filename);
+    // languages a subtitle segment names are not audio languages
+    const subtitleSplit = splitSubtitleLanguages(filename);
+    const parsedLanguages = subtitleSplit.subtitles.length
+      ? parseTorrentTitleCached(subtitleSplit.audioName).languages
+      : parsed.languages;
     const parsedTitle = parsed.title;
     // prevent the title from being parsed for info
     if (parsedTitle && parsedTitle.length > 4) {
@@ -122,14 +128,14 @@ class FileParser {
       }
     };
 
-    let filenameForLangParsing = filename;
+    let filenameForLangParsing = splitSubtitleLanguages(filename).audioName;
     if (parsed.group?.toLowerCase() === 'ind') {
       filenameForLangParsing = filenameForLangParsing.replace(/ind/i, '');
     }
     const languages = [
       ...new Set([
         ...matchMultiplePatterns(filenameForLangParsing, PARSE_REGEX.languages),
-        ...(parsed.languages || [])
+        ...(parsedLanguages || [])
           .map(mapParsedLanguageToKnown)
           .filter((lang): lang is string => !!lang),
       ]),
@@ -145,7 +151,7 @@ class FileParser {
       resolution,
       quality,
       languages,
-      subtitles: [],
+      subtitles: subtitleSplit.subtitles,
       encode,
       audioChannels,
       audioTags,
