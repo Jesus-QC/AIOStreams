@@ -34,20 +34,23 @@ export interface ExtendedMetadata extends Metadata {
   absoluteEpisode?: number;
   relativeAbsoluteEpisode?: number; // Episode number within current AniDB entry (for split entries)
   seasonYear?: number; // For anime, the year of the season (e.g., 2021 for "Winter 2021")
-  /** Set when the anime entry continues a show it shares ids with. */
+  /** Set when the anime entry shares its show ids with other entries. */
   continuation?: AnimeContinuation;
 }
 
 /**
- * How a sequel or later cour is told apart from the show it continues, whose
- * titles it is usually requested under too.
+ * How an anime entry is told apart from the other entries that share its show
+ * ids: a sequel or later cour from the show it continues, whose titles it is
+ * usually requested under too, and that show from its sequels.
  */
 export interface AnimeContinuation {
+  /** Whether the entry continues the show, rather than being continued. */
+  continues: boolean;
   /** The requested episode as the entry numbers it. */
   entryEpisode?: number;
   /** The entry's own names, normalised. */
   ownTitles: string[];
-  /** Names of the parent show and its other entries, normalised. */
+  /** Names of the other entries sharing the show, normalised. */
   relatedTitles: string[];
   /** Whether the entry falls past the parent show's first season. */
   laterSeason: boolean;
@@ -114,8 +117,7 @@ export class StreamContext {
   // Episode details for series digital release filter and bitrate calculation
   private _episodeDetails: { airDate?: string; runtime?: number } | undefined;
   private _episodeDetailsPromise:
-    | Promise<{ airDate?: string; runtime?: number } | undefined>
-    | undefined;
+    Promise<{ airDate?: string; runtime?: number } | undefined> | undefined;
 
   // SeaDex data (for anime)
   private _seadex: SeaDexResult | undefined;
@@ -363,29 +365,33 @@ export class StreamContext {
 
   private async getContinuation(): Promise<AnimeContinuation | undefined> {
     const entry = this.animeEntry;
-    if (!entry || !isContinuationEntry(entry)) return undefined;
+    if (!entry) return undefined;
     try {
-      const related = new Set(
-        [
-          entry.imdb?.title,
-          ...(await AnimeDatabase.getInstance().getSiblingTitles(entry)),
-        ]
-          .filter((title): title is string => !!title)
-          .map(normaliseTitle)
-          .filter(Boolean)
-      );
-      const ownTitles = [
-        ...new Set(
-          [entry.title, ...(entry.synonyms ?? [])]
+      const continues = isContinuationEntry(entry);
+      const siblings =
+        await AnimeDatabase.getInstance().getSiblingTitles(entry);
+      if (!continues && !siblings.length) return undefined;
+      const normalise = (titles: (string | null | undefined)[]) =>
+        new Set(
+          titles
             .filter((title): title is string => !!title)
             .map(normaliseTitle)
-            .filter((title) => title && !related.has(title))
-        ),
-      ];
-      if (!ownTitles.length) return undefined;
+            .filter(Boolean)
+        );
+      const entryTitles = normalise([entry.title, ...(entry.synonyms ?? [])]);
+      // a sequel gives way to the show it continues on shared names (and the
+      // show's IMDb title is the parent's), the show keeps them from sequels
+      const related = continues
+        ? normalise([entry.imdb?.title, ...siblings])
+        : new Set(
+            [...normalise(siblings)].filter((title) => !entryTitles.has(title))
+          );
+      const ownTitles = [...entryTitles].filter((title) => !related.has(title));
+      if (!ownTitles.length || !related.size) return undefined;
       const season = Number(this.parsedId?.season);
       const tvdbSeason = entry.tvdb?.seasonNumber;
       return {
+        continues,
         entryEpisode: this.parsedId?.entryEpisode
           ? Number(this.parsedId.entryEpisode)
           : undefined,
