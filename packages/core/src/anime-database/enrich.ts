@@ -35,6 +35,9 @@ export function enrichParsedIdWithAnimeEntry(
 ): void {
   const original = { season: parsedId.season, episode: parsedId.episode };
   let enriched = false;
+  if (parsedId.episode && ENTRY_EPISODE_ID_TYPES.includes(parsedId.type)) {
+    parsedId.entryEpisode ??= parsedId.episode;
+  }
 
   const imdbId = animeEntry.mappings?.imdbId;
   let episodeOffsetApplied = false;
@@ -150,6 +153,10 @@ function getEntryEpisode(
     entry.trakt?.seasonNumber ??
     entry.tmdb?.seasonNumber;
   if (!start || !parsedId.season || !parsedId.episode) return undefined;
+  // the request already counted it in the entry
+  if (parsedId.entryEpisode && ENTRY_EPISODE_ID_TYPES.includes(parsedId.type)) {
+    return Number(parsedId.entryEpisode);
+  }
   const season = Number(parsedId.season);
   const episode = Number(parsedId.episode);
 
@@ -247,4 +254,142 @@ export function getTvdbEpisode(
   if (season < 1 || entry.tvdb.seasonNumber < 1) return undefined;
   if (entry.tvdb.seasonNumber === season) return undefined;
   return getProviderEpisode(parsedId, entry, seasons, entry.tvdb);
+}
+
+/** An episode of the IMDb show, as Cinemeta lists it. */
+export interface ImdbVideo {
+  season?: number | null;
+  episode?: number | null;
+  released?: string | null;
+}
+
+/**
+ * The episode the Anime-Lists XML maps entry episode `episode` to in
+ * `tvdbSeason`, from an explicit `;entry-tvdb[+tvdb…];` list or an offset.
+ */
+function getMappedEpisode(
+  entry: AnimeEntry,
+  tvdbSeason: number,
+  episode: number
+): number | undefined {
+  for (const mapping of entry.episodeMappings ?? []) {
+    if (mapping.anidbSeason !== 1 || mapping.tvdbSeason !== tvdbSeason) {
+      continue;
+    }
+    for (const pair of mapping.episodes?.split(';') ?? []) {
+      const [from, to] = pair.split('-');
+      if (Number(from) !== episode || !to) continue;
+      const targets = to
+        .split('+')
+        .map(Number)
+        .filter((n) => Number.isInteger(n) && n > 0);
+      if (targets.length) return Math.min(...targets);
+    }
+    const inRange =
+      (mapping.start === undefined || episode >= mapping.start) &&
+      (mapping.end === undefined || episode <= mapping.end);
+    if (mapping.offset !== undefined && inRange) {
+      return episode + mapping.offset;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Check an entry's IMDb mapping against the episodes IMDb lists. A mapping
+ * that places this cour on an episode that aired outside it is stale, as
+ * happens when IMDb moves a sequel into a season of its own. The season that
+ * premiered in the cour then replaces it, and `parsedId` is renumbered into it.
+ *
+ * Returns the corrected entry, or `undefined` when the mapping holds or no
+ * replacement can be trusted.
+ */
+export function reconcileImdbMapping(
+  parsedId: ParsedId,
+  entry: AnimeEntry,
+  videos: readonly ImdbVideo[]
+): AnimeEntry | undefined {
+  if (!ENTRY_EPISODE_ID_TYPES.includes(parsedId.type)) return undefined;
+  if (!entry.imdb || entry.imdb.seasonNumber === undefined) return undefined;
+  if (!entry.animeSeason?.year) return undefined;
+  if (!parsedId.season || !parsedId.episode || !parsedId.entryEpisode) {
+    return undefined;
+  }
+  const season = Number(parsedId.season);
+  const episode = Number(parsedId.episode);
+  const entryEpisode = Number(parsedId.entryEpisode);
+  if (season < 1) return undefined;
+
+  const find = (s: number, e: number) =>
+    videos.find((v) => v.season === s && v.episode === e);
+  const mapped = find(season, episode);
+  // nothing to contradict the mapping with
+  if (!mapped?.released) return undefined;
+  if (airsInAnimeSeason(mapped.released, entry.animeSeason)) return undefined;
+
+  const premieres = new Map<number, ImdbVideo>();
+  for (const video of videos) {
+    if (typeof video.season !== 'number' || video.season < 1) continue;
+    if (typeof video.episode !== 'number') continue;
+    const first = premieres.get(video.season);
+    if (!first || video.episode < (first.episode ?? Infinity)) {
+      premieres.set(video.season, video);
+    }
+  }
+  const candidates = [...premieres.entries()]
+    .filter(([, first]) =>
+      airsInAnimeSeason(first.released ?? undefined, entry.animeSeason)
+    )
+    .map(([s]) => s)
+    .sort((a, b) => a - b);
+  if (!candidates.length) return undefined;
+  const tvdbSeason = entry.tvdb?.seasonNumber;
+  const newSeason =
+    typeof tvdbSeason === 'number' && candidates.includes(tvdbSeason)
+      ? tvdbSeason
+      : candidates[0];
+
+  // IMDb follows TVDB's numbering when the seasons line up, which the XML
+  // spells out for cours TVDB splits or joins
+  const locate = (n: number): number | undefined => {
+    for (const e of [getMappedEpisode(entry, newSeason, n), n]) {
+      if (e !== undefined && find(newSeason, e)) return e;
+    }
+    return undefined;
+  };
+  const newEpisode = locate(entryEpisode);
+  if (newEpisode === undefined) return undefined;
+  const fromEpisode = locate(1) ?? 1;
+
+  logger.debug(
+    {
+      id: `${parsedId.type}:${parsedId.value}:${parsedId.entryEpisode}`,
+      imdbId: entry.imdb.id,
+      stale: `S${season}E${episode}`,
+      corrected: `S${newSeason}E${newEpisode}`,
+    },
+    'corrected stale imdb mapping'
+  );
+  parsedId.season = newSeason.toString();
+  parsedId.episode = newEpisode.toString();
+  return {
+    ...entry,
+    imdb: { ...entry.imdb, seasonNumber: newSeason, fromEpisode },
+  };
+}
+
+/**
+ * Whether an entry continues a show it shares its IMDb or TVDB id with,
+ * rather than starting it.
+ */
+export function isContinuationEntry(entry: AnimeEntry | null): boolean {
+  if (!entry) return false;
+  const imdbSeason = entry.imdb?.seasonNumber;
+  const tvdbSeason = entry.tvdb?.seasonNumber;
+  return (
+    (imdbSeason !== undefined &&
+      (imdbSeason > 1 || (entry.imdb?.fromEpisode ?? 1) > 1)) ||
+    (typeof tvdbSeason === 'number' &&
+      (tvdbSeason > 1 || (entry.tvdb?.fromEpisode ?? 1) > 1))
+  );
 }

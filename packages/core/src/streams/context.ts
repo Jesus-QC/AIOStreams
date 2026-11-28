@@ -12,6 +12,7 @@ import {
   getSeaDexInfoHashes,
   enrichParsedIdWithAnimeEntry,
   getTmdbEpisode,
+  isContinuationEntry,
   type PermittedPatterns,
 } from '../utils/index.js';
 import { SeaDexResult } from '../utils/seadex.js';
@@ -20,6 +21,8 @@ import {
   isNonAnimeAbsoluteEligible,
 } from '../builtins/utils/general.js';
 import { iso6391ToLanguage } from '../utils/languages.js';
+import { normaliseTitle } from '../parser/utils.js';
+import { verifyAnimeImdbMapping } from '../metadata/anime-mapping.js';
 import { config as appConfig } from '../config/index.js';
 
 const logger = createLogger('stream-context');
@@ -31,6 +34,25 @@ export interface ExtendedMetadata extends Metadata {
   absoluteEpisode?: number;
   relativeAbsoluteEpisode?: number; // Episode number within current AniDB entry (for split entries)
   seasonYear?: number; // For anime, the year of the season (e.g., 2021 for "Winter 2021")
+  /** Set when the anime entry continues a show it shares ids with. */
+  continuation?: AnimeContinuation;
+}
+
+/**
+ * How a sequel or later cour is told apart from the show it continues, whose
+ * titles it is usually requested under too.
+ */
+export interface AnimeContinuation {
+  /** The requested episode as the entry numbers it. */
+  entryEpisode?: number;
+  /** The entry's own names, normalised. */
+  ownTitles: string[];
+  /** Names of the parent show and its other entries, normalised. */
+  relatedTitles: string[];
+  /** Whether the entry falls past the parent show's first season. */
+  laterSeason: boolean;
+  /** The year the entry premiered. */
+  year?: number;
 }
 
 export interface ExpressionContext {
@@ -157,6 +179,7 @@ export class StreamContext {
       // Enrich parsedId with anime entry data if available and no season specified
       if (animeEntry && !parsedId.season) {
         enrichParsedIdWithAnimeEntry(parsedId, animeEntry);
+        animeEntry = await verifyAnimeImdbMapping(parsedId, animeEntry);
       }
     }
 
@@ -199,10 +222,12 @@ export class StreamContext {
           tvdbApiKey: this.userData.tvdbApiKey,
         });
 
-        const metadata = await service.getMetadata(
-          this.parsedId!,
-          this.type as any
-        );
+        const [metadata, continuation] = await Promise.all([
+          service.getMetadata(this.parsedId!, this.type as any, {
+            animeEntry: this.animeEntry,
+          }),
+          this.getContinuation(),
+        ]);
 
         // Calculate absolute episode for anime and eligible non-anime titles
         let absoluteEpisode: number | undefined;
@@ -317,6 +342,7 @@ export class StreamContext {
           absoluteEpisode,
           relativeAbsoluteEpisode,
           seasonYear: this.animeEntry?.animeSeason?.year ?? undefined,
+          continuation,
         };
 
         return extendedMetadata;
@@ -333,6 +359,52 @@ export class StreamContext {
         this._metadataFetched = true;
       }
     })();
+  }
+
+  private async getContinuation(): Promise<AnimeContinuation | undefined> {
+    const entry = this.animeEntry;
+    if (!entry || !isContinuationEntry(entry)) return undefined;
+    try {
+      const related = new Set(
+        [
+          entry.imdb?.title,
+          ...(await AnimeDatabase.getInstance().getSiblingTitles(entry)),
+        ]
+          .filter((title): title is string => !!title)
+          .map(normaliseTitle)
+          .filter(Boolean)
+      );
+      const ownTitles = [
+        ...new Set(
+          [entry.title, ...(entry.synonyms ?? [])]
+            .filter((title): title is string => !!title)
+            .map(normaliseTitle)
+            .filter((title) => title && !related.has(title))
+        ),
+      ];
+      if (!ownTitles.length) return undefined;
+      const season = Number(this.parsedId?.season);
+      const tvdbSeason = entry.tvdb?.seasonNumber;
+      return {
+        entryEpisode: this.parsedId?.entryEpisode
+          ? Number(this.parsedId.entryEpisode)
+          : undefined,
+        ownTitles,
+        relatedTitles: [...related],
+        laterSeason:
+          season > 1 || (typeof tvdbSeason === 'number' && tvdbSeason > 1),
+        year: entry.animeSeason?.year ?? undefined,
+      };
+    } catch (error) {
+      logger.debug(
+        {
+          id: this.id,
+          err: error instanceof Error ? error.message : String(error),
+        },
+        'failed to resolve anime continuation'
+      );
+      return undefined;
+    }
   }
 
   /**
