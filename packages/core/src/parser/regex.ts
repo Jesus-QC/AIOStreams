@@ -11,8 +11,12 @@ const createRegex = (pattern: string): RegExp =>
     'i'
   );
 
+// language lists also join their entries with '+': `Castellano+Japones`
 const createLanguageRegex = (pattern: string): RegExp =>
-  createRegex(`${pattern}(?![ .\\-_]?sub(title)?s?)`);
+  new RegExp(
+    `(?<![^\\s\\[(_\\-.,+])(${pattern}(?![ .\\-_]?sub(title)?s?))(?=[\\s\\[(\\)\\]_.\\-,+]|$)`,
+    'i'
+  );
 
 type PARSE_REGEX = {
   resolutions: Omit<
@@ -148,8 +152,8 @@ export const PARSE_REGEX: PARSE_REGEX = {
       'dual[ .\\-_]?(audio|lang(uage)?|flac|ac3|aac2?)'
     ),
     Dubbed: createLanguageRegex('dub(s|bed|bing)?'),
-    English: createLanguageRegex('english|eng'),
-    Japanese: createLanguageRegex('japanese|jap|jpn'),
+    English: createLanguageRegex('english|ingl[eé]s|eng'),
+    Japanese: createLanguageRegex('japanese|japon[eé]s|jap|jpn'),
     Chinese: createLanguageRegex('chinese|chi'),
     Russian: createLanguageRegex('russian|rus'),
     Arabic: createLanguageRegex('arabic|ara'),

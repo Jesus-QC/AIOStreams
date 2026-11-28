@@ -652,6 +652,21 @@ class StreamParser {
       ? FileParser.parse(parsedStream.filename)
       : undefined;
 
+    // Addons tag languages from the same release name, usually counting its
+    // subtitle languages as audio: a language the name only gives as a
+    // subtitle is not taken from them.
+    const nameLanguages = arrayMerge(
+      folderParsed?.languages,
+      fileParsed?.languages
+    );
+    const nameSubtitles = arrayMerge(
+      folderParsed?.subtitles,
+      fileParsed?.subtitles
+    );
+    const addonLanguages = this.getLanguages(stream, parsedStream).filter(
+      (language) =>
+        nameLanguages?.includes(language) || !nameSubtitles?.includes(language)
+    );
     const merged = mergeParsedFiles(fileParsed, folderParsed, {
       // Overrides to include any info we can extract from the stream description
       resolution:
@@ -662,12 +677,9 @@ class StreamParser {
         this.getReleaseGroup(stream, parsedStream) ||
         fileParsed?.releaseGroup ||
         folderParsed?.releaseGroup,
-      languages: arrayMerge(
-        arrayMerge(folderParsed?.languages, fileParsed?.languages),
-        this.getLanguages(stream, parsedStream)
-      ),
+      languages: arrayMerge(nameLanguages, addonLanguages),
       subtitles: arrayMerge(
-        arrayMerge(folderParsed?.subtitles, fileParsed?.subtitles),
+        nameSubtitles,
         this.getSubtitles(stream, parsedStream)
       ),
       ...this.getParsedFileMergeOverrides(stream, parsedStream),
