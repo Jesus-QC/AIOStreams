@@ -20,6 +20,7 @@ import {
 } from '../db/repositories/anime.js';
 import { DistributedLock } from '../utils/distributed-lock.js';
 import {
+  ANIME_IDENTIFYING_ID_TYPES,
   canonicalIdValue,
   type AnimeEntry,
   type AnimeRecord,
@@ -388,6 +389,41 @@ export class AnimeDatabase {
       if (!oldest.done) this.cache.delete(oldest.value);
     }
     return entry;
+  }
+
+  /**
+   * Titles of the other entries numbered in the same IMDb or TVDB show as
+   * `entry`: the parent show's cours, sequels and specials.
+   */
+  public async getSiblingTitles(entry: AnimeEntry): Promise<string[]> {
+    if (this.disabled) return [];
+    const shows: [IdType, IdValue | null | undefined][] = [
+      ['imdbId', entry.imdb?.id ?? entry.mappings?.imdbId],
+      ['thetvdbId', entry.mappings?.thetvdbId],
+    ];
+    const isSelf = (record: AnimeRecord) =>
+      ANIME_IDENTIFYING_ID_TYPES.some((idType) => {
+        const own = (entry.mappings as Record<string, unknown> | undefined)?.[
+          idType
+        ];
+        const value = record.ids[idType];
+        return (
+          own !== undefined &&
+          value !== undefined &&
+          canonicalIdValue(value) === canonicalIdValue(own as IdValue)
+        );
+      });
+    const titles = new Set<string>();
+    for (const [idType, value] of shows) {
+      if (value === undefined || value === null || value === '') continue;
+      const records = await AnimeRepository.findCandidates(idType, value);
+      for (const record of records) {
+        if (isSelf(record)) continue;
+        if (record.title) titles.add(record.title);
+        for (const synonym of record.synonyms ?? []) titles.add(synonym);
+      }
+    }
+    return [...titles];
   }
 
   /** Many season/episode lookups on one id, from one read of its candidates. */
