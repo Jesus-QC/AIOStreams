@@ -20,6 +20,7 @@ import { getTimeTakenSincePoint } from '../utils/time.js';
 import { TYPES } from '../utils/constants.js';
 import {
   AnimeDatabase,
+  type AnimeEntry,
   airsInAnimeSeason,
   getTmdbEpisode,
   getTvdbEpisode,
@@ -62,9 +63,14 @@ export class MetadataService {
     return !isNaN(date.getTime()) && date > new Date();
   }
 
+  /**
+   * @param options.animeEntry the anime entry `id` was enriched with, when the
+   * caller already resolved (and possibly corrected) it
+   */
   public async getMetadata(
     id: ParsedId,
-    type: (typeof TYPES)[number]
+    type: (typeof TYPES)[number],
+    options: { animeEntry?: AnimeEntry | null } = {}
   ): Promise<Metadata> {
     return withRetry(
       async () => {
@@ -77,12 +83,15 @@ export class MetadataService {
             let cinemetaVideos: CinemetaVideo[] | undefined;
 
             // Check anime database first
-            const animeEntry = await AnimeDatabase.getInstance().getEntryById(
-              id.type,
-              id.value,
-              id.season ? Number(id.season) : undefined,
-              id.episode ? Number(id.episode) : undefined
-            );
+            const animeEntry =
+              options.animeEntry !== undefined
+                ? options.animeEntry
+                : await AnimeDatabase.getInstance().getEntryById(
+                    id.type,
+                    id.value,
+                    id.season ? Number(id.season) : undefined,
+                    id.episode ? Number(id.episode) : undefined
+                  );
 
             const { imdbId, tmdbId, tvdbId } = resolveCrossProviderIds(
               id,

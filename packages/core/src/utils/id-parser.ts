@@ -40,6 +40,11 @@ export interface ParsedId {
   mediaType: string;
   season?: string;
   episode?: string;
+  /**
+   * The episode as the anime entry itself numbers it, kept when enrichment
+   * renumbers `season` / `episode` into the parent show's coordinates.
+   */
+  entryEpisode?: string;
   generator: (
     value: string | number,
     season?: string,
