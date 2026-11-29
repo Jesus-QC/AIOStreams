@@ -31,6 +31,7 @@ import { iso6391ToLanguage, languageToCode } from '../utils/languages.js';
 import { ReleaseDate } from '../metadata/tmdb.js';
 import { StreamContext, ExtendedMetadata } from './context.js';
 import { isEpisodeExtra } from '../parser/extras.js';
+import { parseTorrentTitleCached } from '../parser/title.js';
 import {
   getReleaseContinuationSide,
   matchContinuationRelease,
@@ -1151,7 +1152,13 @@ class StreamFilterer {
     const continuationSides = new Map<string, ContinuationSide | undefined>();
     const getStreamContinuationSide = (stream: ParsedStream) => {
       if (!continuation || !stream.parsedFile?.title) return undefined;
-      const full = normaliseTitle(stream.parsedFile.title);
+      // a pack's name can stand in for the title: another entry's name is
+      // looked for in the file's own name first (`… Swordsmith Village Arc -
+      // 01` in a whole-series pack)
+      const fileTitle = stream.filename
+        ? parseTorrentTitleCached(stream.filename).title
+        : undefined;
+      const full = normaliseTitle(fileTitle || stream.parsedFile.title);
       const trimmed = normaliseTitle(
         preprocessTitle(
           stream.parsedFile.title,

@@ -101,9 +101,42 @@ function bestScore(title: string, titles: readonly string[]): number {
   return best;
 }
 
+interface SideScores {
+  own: number;
+  related: number;
+  other: number;
+}
+
+function scoreSides(
+  title: string,
+  continuation: AnimeContinuation
+): SideScores {
+  return {
+    own: bestScore(title, continuation.ownTitles),
+    related: bestScore(title, continuation.relatedTitles),
+    other: bestScore(title, continuation.otherTitles),
+  };
+}
+
+function sideOf(
+  scores: SideScores,
+  threshold: number
+): ContinuationSide | undefined {
+  // a name as close to another entry's as to this one's is not this one's:
+  // `Final Season Part 1` and `Part 3` are one letter from `Part 2` alike
+  if (scores.other >= scores.own && scores.other > scores.related) {
+    return scores.other / 100 >= threshold ? 'other' : undefined;
+  }
+  // a continuation gives way to the show it continues on a tie
+  if (scores.own > scores.related) {
+    return scores.own / 100 >= threshold ? 'own' : undefined;
+  }
+  return scores.related / 100 >= threshold ? 'related' : undefined;
+}
+
 /**
- * Whether a normalised release title names the entry itself or the show it
- * continues, or `undefined` when it names neither closely enough.
+ * Whether a normalised release title names the entry itself, a name it is
+ * also released under, another entry of the show, or none closely enough.
  */
 export function getContinuationSide(
   title: string,
@@ -111,36 +144,34 @@ export function getContinuationSide(
   threshold: number
 ): ContinuationSide | undefined {
   if (!title) return undefined;
-  const own = bestScore(title, continuation.ownTitles);
-  const related = bestScore(title, continuation.relatedTitles);
-  const other = bestScore(title, continuation.otherTitles);
-  // another entry's name has to fit strictly better than this request's
-  if (other > own && other > related) {
-    return other / 100 >= threshold ? 'other' : undefined;
-  }
-  // a continuation gives way to its parent show on a tie
-  if (own > related) return own / 100 >= threshold ? 'own' : undefined;
-  return related / 100 >= threshold ? 'related' : undefined;
+  return sideOf(scoreSides(title, continuation), threshold);
 }
 
 /**
- * The side of a release from its parsed title both as parsed and with a
- * trailing segment cut off (`Show - Episode Title` → `Show`). The cut makes
- * an episode title harmless, but also turns `Dr Stone - Science Future` into
- * the show's name, so another entry's name is looked for in the full title.
+ * The side of a release from its title both in full and with a trailing
+ * segment cut off (`Show - Episode Title` → `Show`). The cut makes an episode
+ * title harmless, but also turns `Dr Stone - Science Future` into the show's
+ * name, so another entry's name is looked for in the full title too, unless
+ * the cut title names this entry outright.
  */
 export function getReleaseContinuationSide(
   titles: { full: string; trimmed: string },
   continuation: AnimeContinuation,
   threshold: number
 ): ContinuationSide | undefined {
-  if (
-    titles.full !== titles.trimmed &&
-    getContinuationSide(titles.full, continuation, threshold) === 'other'
-  ) {
-    return 'other';
+  const trimmed = titles.trimmed
+    ? scoreSides(titles.trimmed, continuation)
+    : undefined;
+  if (titles.full && titles.full !== titles.trimmed) {
+    const full = scoreSides(titles.full, continuation);
+    if (
+      sideOf(full, threshold) === 'other' &&
+      full.other > (trimmed?.own ?? 0)
+    ) {
+      return 'other';
+    }
   }
-  return getContinuationSide(titles.trimmed, continuation, threshold);
+  return trimmed ? sideOf(trimmed, threshold) : undefined;
 }
 
 export interface ContinuationRelease {
