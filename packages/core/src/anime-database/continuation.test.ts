@@ -230,6 +230,7 @@ describe('continuation release matching', () => {
     entryEpisode: 1,
     ownTitles: own,
     relatedTitles: [...originalTitles].map(normaliseTitle),
+    otherTitles: [],
     laterSeason: true,
     year: 2025,
   };
@@ -306,10 +307,8 @@ describe("the parent show's release matching", () => {
     continues: false,
     entryEpisode: 1,
     ownTitles,
-    relatedTitles: [
-      newPantyAndStocking.title!,
-      ...newPantyAndStocking.synonyms!,
-    ]
+    relatedTitles: [],
+    otherTitles: [newPantyAndStocking.title!, ...newPantyAndStocking.synonyms!]
       .map(normaliseTitle)
       .filter((title) => !ownTitles.includes(title)),
     laterSeason: false,
