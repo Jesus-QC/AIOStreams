@@ -57,7 +57,9 @@ import type { AddonDispositionMap } from '../streams/fetcher.js';
 
 const logger = createLogger('core');
 
-const PING_TIMEOUT_MS = 10_000;
+// A preload is a background warm-up, and an addon drops the resolve when the
+// request is aborted, so give a slow debrid time to finish it.
+const PING_TIMEOUT_MS = 60_000;
 
 /** Shape returned by getStreams */
 type StreamsResponse = AIOStreamsResponse<{
