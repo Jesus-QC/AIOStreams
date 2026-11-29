@@ -151,6 +151,17 @@ describe('a show keeps its own releases and drops its sequels', () => {
     ]);
   });
 
+  it('Kaguya-sama season 1', () => {
+    const verdict = request('kaguya', 41373);
+    kept(verdict, [
+      '[Arukoru] Kaguya-sama wa Kokurasetai - Tensai-tachi no Ren`ai Zunousen (Kaguya-Sama Love is War) - Episode 01.mkv',
+      '[MTBB] Kaguya-sama ~Love is War~ - 01 (BD 1080p).mkv',
+      '[Flugel] Kaguya-sama wa Kokurasetai - S01E01 (BD 1080p HEVC) [Trial Audio].mkv',
+    ]);
+    // `Kaguya-sama wa Kokurasetai? 01`, season 2, normalises to season 1's
+    // name: only its punctuation tells them apart, and that is not read
+  });
+
   it('Spy x Family, first cour', () => {
     const verdict = request('spyFamily', 45398);
     kept(verdict, [
@@ -195,7 +206,11 @@ describe('a continuation keeps its releases and drops other seasons', () => {
       '[ToonsHub] Mob Psycho 100 - S03E01 (WEB 1920x1080 x264 AAC) [Multi-Subs].mkv',
       '[DB]Mob Psycho 100 III_-_01_(Dual Audio_10bit_BD1080p_x265).mkv',
     ]);
-    dropped(verdict, ['[RWX] Mob Psycho 100 II - 01 [9cdd574a].mkv']);
+    dropped(verdict, [
+      '[RWX] Mob Psycho 100 II - 01 [9cdd574a].mkv',
+      'Mob.Psycho.100.II.E01.ANiME.1080p.HEVC.x265-MeGusta',
+      'Mob Psycho 100 + SP [10bit BD 720p]',
+    ]);
   });
 
   it('Kaguya-sama season 2', () => {
@@ -226,6 +241,13 @@ describe('a continuation keeps its releases and drops other seasons', () => {
       '[SOFCJ-Raws] Shingeki no Kyojin - The Final Season Part 2 - 01 (WEBRip 1920x1080 x264 AAC).mkv',
       'Attack.on.Titan.S04E17.1080p.BluRay.MULTi.AV1.OPUS.2.0-GapMoe.mkv',
       '[Anime Time] Attack on Titan - 76.mkv',
+      'Shingeki no Kyojin - The Final Season - S04E17 - Judgment.mkv',
+    ]);
+    // one letter from `Part 2`: the other cours' and the special's batches
+    dropped(verdict, [
+      'Attack on Titan Final season part 1 Complete 1080p',
+      '[Cheetah-Raws] Shingeki no Kyojin The Final Season Part 1 (NHK G 1280x720 x264 AAC)',
+      '[Erai-raws] Shingeki no Kyojin - The Final Season Part 3 - SP2 [1080p][Multiple Subtitle].mkv',
     ]);
   });
 
