@@ -31,6 +31,7 @@ import { iso6391ToLanguage, languageToCode } from '../utils/languages.js';
 import { ReleaseDate } from '../metadata/tmdb.js';
 import { StreamContext, ExtendedMetadata } from './context.js';
 import { isEpisodeExtra } from '../parser/extras.js';
+import { trailingEpisode } from '../parser/trailing-episode.js';
 import { parseTorrentTitleCached } from '../parser/title.js';
 import {
   getReleaseContinuationSide,
@@ -512,6 +513,22 @@ class StreamFilterer {
         );
         stream.parsedFile.title = reconciled.title;
         stream.parsedFile.year = reconciled.year;
+        if (
+          type === 'series' &&
+          stream.parsedFile.title &&
+          !stream.parsedFile.episodes?.length &&
+          !stream.parsedFile.seasons?.length
+        ) {
+          const continuation = requestedMetadata?.continuation;
+          const episode = trailingEpisode(
+            stream.parsedFile.title,
+            requestedTitleStrings,
+            continuation
+              ? [...continuation.relatedTitles, ...continuation.otherTitles]
+              : []
+          );
+          if (episode !== undefined) stream.parsedFile.episodes = [episode];
+        }
       }
     }
 
