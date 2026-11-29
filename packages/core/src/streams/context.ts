@@ -22,6 +22,7 @@ import {
 } from '../builtins/utils/general.js';
 import { iso6391ToLanguage } from '../utils/languages.js';
 import { normaliseTitle } from '../parser/utils.js';
+import { buildContinuation } from './continuation.js';
 import { verifyAnimeImdbMapping } from '../metadata/anime-mapping.js';
 import { config as appConfig } from '../config/index.js';
 
@@ -50,8 +51,10 @@ export interface AnimeContinuation {
   entryEpisode?: number;
   /** The entry's own names, normalised. */
   ownTitles: string[];
-  /** Names of the other entries sharing the show, normalised. */
+  /** Names it is also released under: the show's, its season's earlier cours'. */
   relatedTitles: string[];
+  /** Names of the show's other seasons, cours and specials, normalised. */
+  otherTitles: string[];
   /** Whether the entry falls past the parent show's first season. */
   laterSeason: boolean;
   /** The year the entry premiered. */
@@ -368,39 +371,21 @@ export class StreamContext {
     if (!entry) return undefined;
     try {
       const continues = isContinuationEntry(entry);
-      const siblings =
-        await AnimeDatabase.getInstance().getSiblingTitles(entry);
+      const siblings = await AnimeDatabase.getInstance().getSiblings(entry);
       if (!continues && !siblings.length) return undefined;
-      const normalise = (titles: (string | null | undefined)[]) =>
-        new Set(
-          titles
-            .filter((title): title is string => !!title)
-            .map(normaliseTitle)
-            .filter(Boolean)
-        );
-      const entryTitles = normalise([entry.title, ...(entry.synonyms ?? [])]);
-      // a sequel gives way to the show it continues on shared names (and the
-      // show's IMDb title is the parent's), the show keeps them from sequels
-      const related = continues
-        ? normalise([entry.imdb?.title, ...siblings])
-        : new Set(
-            [...normalise(siblings)].filter((title) => !entryTitles.has(title))
-          );
-      const ownTitles = [...entryTitles].filter((title) => !related.has(title));
-      if (!ownTitles.length || !related.size) return undefined;
       const season = Number(this.parsedId?.season);
       const tvdbSeason = entry.tvdb?.seasonNumber;
-      return {
+      return buildContinuation({
+        entry,
+        siblings,
         continues,
+        laterSeason:
+          season > 1 || (typeof tvdbSeason === 'number' && tvdbSeason > 1),
         entryEpisode: this.parsedId?.entryEpisode
           ? Number(this.parsedId.entryEpisode)
           : undefined,
-        ownTitles,
-        relatedTitles: [...related],
-        laterSeason:
-          season > 1 || (typeof tvdbSeason === 'number' && tvdbSeason > 1),
         year: entry.animeSeason?.year ?? undefined,
-      };
+      });
     } catch (error) {
       logger.debug(
         {
