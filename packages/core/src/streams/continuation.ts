@@ -7,8 +7,89 @@
  */
 import { ratio } from 'fuzzball';
 import type { AnimeContinuation } from './context.js';
+import {
+  getEntryStart,
+  type AnimeEntry,
+  type AnimeSibling,
+} from '../anime-database/index.js';
+import { normaliseTitle } from '../parser/utils.js';
 
-export type ContinuationSide = 'own' | 'related';
+/**
+ * - `own`: the requested entry's own names
+ * - `related`: names the request is also released under in the show's
+ *   numbering: the show's own name and the earlier cours of its season
+ * - `other`: another season, cour or special of the show
+ */
+export type ContinuationSide = 'own' | 'related' | 'other';
+
+/**
+ * Sort the names of an anime entry and the entries it shares a show with.
+ * A continuation (a sequel or later cour) is released under the show's name
+ * in the show's numbering too, so that name, and the earlier cours of its own
+ * season, are `related`. Every other sibling, for a continuation or for the
+ * show itself, is `other`: a release named after it is not this request.
+ * Names more than one side claims belong to none.
+ */
+export function buildContinuation(options: {
+  entry: Pick<AnimeEntry, 'title' | 'synonyms' | 'imdb' | 'tvdb'>;
+  siblings: AnimeSibling[];
+  continues: boolean;
+  laterSeason: boolean;
+  entryEpisode?: number;
+  year?: number;
+}): AnimeContinuation | undefined {
+  const { entry, siblings, continues } = options;
+  const normalise = (titles: (string | null | undefined)[]) =>
+    new Set(
+      titles
+        .filter((title): title is string => !!title)
+        .map(normaliseTitle)
+        .filter(Boolean)
+    );
+  const { season, fromEpisode = 1 } = getEntryStart(entry);
+  const related = new Set<string>();
+  const other = new Set<string>();
+  if (continues) {
+    for (const title of normalise([entry.imdb?.title])) related.add(title);
+  }
+  for (const sibling of siblings) {
+    const start = sibling.fromEpisode ?? 1;
+    const isRelated =
+      continues &&
+      // the show's first cour carries its name
+      (((sibling.season === 1 || sibling.absolute) && start <= 1) ||
+        // an earlier cour of the same season
+        (sibling.season !== undefined &&
+          sibling.season === season &&
+          start < fromEpisode));
+    for (const title of normalise(sibling.titles)) {
+      (isRelated ? related : other).add(title);
+    }
+  }
+  const entryTitles = normalise([entry.title, ...(entry.synonyms ?? [])]);
+  // a sequel gives way to the show on shared names, the show keeps them
+  const ownTitles = [...entryTitles].filter(
+    (title) => !continues || !related.has(title)
+  );
+  const relatedTitles = [...related].filter(
+    (title) => !ownTitles.includes(title)
+  );
+  const otherTitles = [...other].filter(
+    (title) => !entryTitles.has(title) && !related.has(title)
+  );
+  if (!ownTitles.length || (!relatedTitles.length && !otherTitles.length)) {
+    return undefined;
+  }
+  return {
+    continues,
+    entryEpisode: options.entryEpisode,
+    ownTitles,
+    relatedTitles,
+    otherTitles,
+    laterSeason: options.laterSeason,
+    year: options.year,
+  };
+}
 
 function bestScore(title: string, titles: readonly string[]): number {
   let best = 0;
@@ -32,10 +113,34 @@ export function getContinuationSide(
   if (!title) return undefined;
   const own = bestScore(title, continuation.ownTitles);
   const related = bestScore(title, continuation.relatedTitles);
-  // a continuation gives way to its parent show on a tie, the show does not
-  const ownWins = continuation.continues ? own > related : own >= related;
-  if (ownWins) return own / 100 >= threshold ? 'own' : undefined;
+  const other = bestScore(title, continuation.otherTitles);
+  // another entry's name has to fit strictly better than this request's
+  if (other > own && other > related) {
+    return other / 100 >= threshold ? 'other' : undefined;
+  }
+  // a continuation gives way to its parent show on a tie
+  if (own > related) return own / 100 >= threshold ? 'own' : undefined;
   return related / 100 >= threshold ? 'related' : undefined;
+}
+
+/**
+ * The side of a release from its parsed title both as parsed and with a
+ * trailing segment cut off (`Show - Episode Title` → `Show`). The cut makes
+ * an episode title harmless, but also turns `Dr Stone - Science Future` into
+ * the show's name, so another entry's name is looked for in the full title.
+ */
+export function getReleaseContinuationSide(
+  titles: { full: string; trimmed: string },
+  continuation: AnimeContinuation,
+  threshold: number
+): ContinuationSide | undefined {
+  if (
+    titles.full !== titles.trimmed &&
+    getContinuationSide(titles.full, continuation, threshold) === 'other'
+  ) {
+    return 'other';
+  }
+  return getContinuationSide(titles.trimmed, continuation, threshold);
 }
 
 export interface ContinuationRelease {
@@ -63,8 +168,8 @@ function yearOverlaps(year: string | undefined, target?: number): boolean {
  * - Under the parent show's title, a release with no season, episode or year
  *   to place it is a batch of the earlier seasons when the entry falls past
  *   the first.
- * - For the parent show itself, a release under a sequel's title belongs to
- *   the sequel, unless its year places it in the show.
+ * - A release under another season's, cour's or special's name belongs to
+ *   it, unless its year places it in this entry.
  */
 export function matchContinuationRelease(
   release: ContinuationRelease,
@@ -72,11 +177,10 @@ export function matchContinuationRelease(
   continuation: AnimeContinuation
 ): boolean | undefined {
   if (!side) return undefined;
-  if (!continuation.continues) {
-    return side === 'related' && !yearOverlaps(release.year, continuation.year)
-      ? false
-      : undefined;
+  if (side === 'other') {
+    return yearOverlaps(release.year, continuation.year) ? undefined : false;
   }
+  if (!continuation.continues) return undefined;
   const seasons = release.seasons ?? [];
   const episodes = release.episodes ?? [];
   if (side === 'own') {
