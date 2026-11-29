@@ -393,3 +393,30 @@ export function isContinuationEntry(entry: AnimeEntry | null): boolean {
       (tvdbSeason > 1 || (entry.tvdb?.fromEpisode ?? 1) > 1))
   );
 }
+
+/** The season an entry or record falls in (TVDB first) and its first episode there. */
+export function getEntryStart(entry: {
+  tvdb?: {
+    seasonNumber?: number | 'a' | null;
+    fromEpisode?: number | null;
+    absoluteOrder?: boolean;
+  } | null;
+  imdb?: {
+    seasonNumber?: number;
+    fromSeason?: number;
+    fromEpisode?: number;
+  } | null;
+}): { season?: number; fromEpisode?: number; absolute?: boolean } {
+  const tvdb = entry.tvdb;
+  // numbered absolutely: the show's run as one sequence, from its start
+  if (tvdb?.seasonNumber === 'a' || tvdb?.absoluteOrder) {
+    return { absolute: true, fromEpisode: tvdb.fromEpisode ?? 1 };
+  }
+  if (typeof tvdb?.seasonNumber === 'number') {
+    return { season: tvdb.seasonNumber, fromEpisode: tvdb.fromEpisode ?? 1 };
+  }
+  return {
+    season: entry.imdb?.fromSeason ?? entry.imdb?.seasonNumber,
+    fromEpisode: entry.imdb?.fromEpisode,
+  };
+}

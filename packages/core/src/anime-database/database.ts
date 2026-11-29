@@ -24,9 +24,11 @@ import {
   canonicalIdValue,
   type AnimeEntry,
   type AnimeRecord,
+  type AnimeSibling,
   type IdValue,
   type SourceEntry,
 } from './types.js';
+import { getEntryStart } from './enrich.js';
 import { ANIME_SOURCES, type AnimeSource } from './sources/index.js';
 import { ANIME_DATABASE_PATH } from './storage/paths.js';
 import {
@@ -392,10 +394,10 @@ export class AnimeDatabase {
   }
 
   /**
-   * Titles of the other entries numbered in the same IMDb or TVDB show as
-   * `entry`: the parent show's cours, sequels and specials.
+   * The other entries numbered in the same IMDb or TVDB show as `entry`: the
+   * parent show's cours, sequels and specials, with where each one starts.
    */
-  public async getSiblingTitles(entry: AnimeEntry): Promise<string[]> {
+  public async getSiblings(entry: AnimeEntry): Promise<AnimeSibling[]> {
     if (this.disabled) return [];
     const shows: [IdType, IdValue | null | undefined][] = [
       ['imdbId', entry.imdb?.id ?? entry.mappings?.imdbId],
@@ -413,17 +415,21 @@ export class AnimeDatabase {
           canonicalIdValue(value) === canonicalIdValue(own as IdValue)
         );
       });
-    const titles = new Set<string>();
+    const siblings = new Map<number, AnimeSibling>();
     for (const [idType, value] of shows) {
       if (value === undefined || value === null || value === '') continue;
       const records = await AnimeRepository.findCandidates(idType, value);
       for (const record of records) {
-        if (isSelf(record)) continue;
-        if (record.title) titles.add(record.title);
-        for (const synonym of record.synonyms ?? []) titles.add(synonym);
+        if (isSelf(record) || siblings.has(record.rid)) continue;
+        siblings.set(record.rid, {
+          titles: [record.title, ...(record.synonyms ?? [])].filter(
+            (title): title is string => !!title
+          ),
+          ...getEntryStart(record),
+        });
       }
     }
-    return [...titles];
+    return [...siblings.values()];
   }
 
   /** Many season/episode lookups on one id, from one read of its candidates. */

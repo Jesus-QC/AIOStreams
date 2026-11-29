@@ -32,7 +32,7 @@ import { ReleaseDate } from '../metadata/tmdb.js';
 import { StreamContext, ExtendedMetadata } from './context.js';
 import { isEpisodeExtra } from '../parser/extras.js';
 import {
-  getContinuationSide,
+  getReleaseContinuationSide,
   matchContinuationRelease,
   type ContinuationSide,
 } from './continuation.js';
@@ -1151,24 +1151,26 @@ class StreamFilterer {
     const continuationSides = new Map<string, ContinuationSide | undefined>();
     const getStreamContinuationSide = (stream: ParsedStream) => {
       if (!continuation || !stream.parsedFile?.title) return undefined;
-      const title = normaliseTitle(
+      const full = normaliseTitle(stream.parsedFile.title);
+      const trimmed = normaliseTitle(
         preprocessTitle(
           stream.parsedFile.title,
           [stream.filename, stream.folderName],
           requestedTitleStrings
         )
       );
-      if (!continuationSides.has(title)) {
+      const key = `${full}\u0000${trimmed}`;
+      if (!continuationSides.has(key)) {
         continuationSides.set(
-          title,
-          getContinuationSide(
-            title,
+          key,
+          getReleaseContinuationSide(
+            { full, trimmed },
             continuation,
             titleMatchingOptions.similarityThreshold ?? 0.85
           )
         );
       }
-      return continuationSides.get(title);
+      return continuationSides.get(key);
     };
 
     const performSeasonEpisodeMatch = (stream: ParsedStream) => {
