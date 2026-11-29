@@ -223,3 +223,14 @@ export interface AnimeEntry {
   synonyms?: string[];
   episodeMappings?: AnimeListMapping[];
 }
+
+/** Another entry numbered in the same show, as continuation matching sees it. */
+export interface AnimeSibling {
+  titles: string[];
+  /** The season it falls in, TVDB first. */
+  season?: number;
+  /** Its first episode in that season. */
+  fromEpisode?: number;
+  /** Numbered absolutely on TVDB rather than in seasons. */
+  absolute?: boolean;
+}
