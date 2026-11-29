@@ -30,6 +30,7 @@ import { formatBitrate, formatBytes } from '../formatters/utils.js';
 import { iso6391ToLanguage, languageToCode } from '../utils/languages.js';
 import { ReleaseDate } from '../metadata/tmdb.js';
 import { StreamContext, ExtendedMetadata } from './context.js';
+import { isEpisodeExtra } from '../parser/extras.js';
 import {
   getContinuationSide,
   matchContinuationRelease,
@@ -1209,6 +1210,11 @@ class StreamFilterer {
         (stream.parsedFile?.seasons?.length ||
           stream.parsedFile?.episodes?.length)
       ) {
+        return false;
+      }
+
+      // a creditless opening or ending numbers openings, not episodes
+      if (type === 'series' && isEpisodeExtra(stream.filename)) {
         return false;
       }
 
