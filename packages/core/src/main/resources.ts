@@ -325,6 +325,24 @@ export async function processStreams(
     metaFilterMs = Date.now() - metaFilterStart;
   }
 
+  let usedCamFallback = false;
+  if (
+    processedStreams.length === 0 &&
+    ctx.filterer.hasCamFallbackStreams(context)
+  ) {
+    const fallback = await ctx.filterer.filterBlocklisted(
+      ctx.filterer.consumeCamFallbackStreams(context)
+    );
+    if (fallback.length > 0) {
+      logger.info(
+        { id, type, count: fallback.length },
+        'no non-CAM streams survived; falling back to CAM/TS/TC/SCR releases'
+      );
+      processedStreams = fallback;
+      usedCamFallback = true;
+    }
+  }
+
   const preServiceWrapIds = new Set(processedStreams.map((s) => s.id));
   const serviceWrapStart = Date.now();
   const resolvedResults = await resolveServiceWrappedStreams(
@@ -345,7 +363,9 @@ export async function processStreams(
       processedStreams.filter((s) => !preServiceWrapIds.has(s.id))
     );
     const filterStart = Date.now();
-    processedStreams = await ctx.filterer.filter(processedStreams, context);
+    processedStreams = await ctx.filterer.filter(processedStreams, context, {
+      allowCamFallback: usedCamFallback,
+    });
     filterMs = Date.now() - filterStart;
   }
 
@@ -360,9 +380,11 @@ export async function processStreams(
   processedStreams = await ctx.deduplicator.deduplicate(processedStreams);
   deduplicationMs = Date.now() - dedupStart;
 
-  if (isMeta || resolvedResults.hasNewStreams) {
+  if (isMeta || resolvedResults.hasNewStreams || usedCamFallback) {
     const skipPerStreamIds =
-      !isMeta && resolvedResults.hasNewStreams ? preServiceWrapIds : undefined;
+      !isMeta && !usedCamFallback && resolvedResults.hasNewStreams
+        ? preServiceWrapIds
+        : undefined;
     const precomputeStart = Date.now();
     precomputeSubTimings = await ctx.precomputer.precomputePreferred(
       processedStreams,
@@ -411,6 +433,25 @@ export async function processStreams(
     context
   );
   selMs = Date.now() - selStart;
+
+  if (
+    !usedCamFallback &&
+    finalStreams.length === 0 &&
+    ctx.filterer.hasCamFallbackStreams(context)
+  ) {
+    const fallback = await ctx.filterer.filterBlocklisted(
+      ctx.filterer.consumeCamFallbackStreams(context)
+    );
+    if (fallback.length > 0) {
+      logger.info(
+        { id, type, count: fallback.length },
+        'no non-CAM streams survived SEL; falling back to CAM/TS/TC/SCR releases'
+      );
+      const deduped = await ctx.deduplicator.deduplicate(fallback);
+      await ctx.precomputer.precomputePreferred(deduped, context);
+      finalStreams = await ctx.sorter.sort(deduped, context);
+    }
+  }
 
   if (failoverOpts?.position === 'beforeLimiting') {
     await buildPlayChain(

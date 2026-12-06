@@ -43,6 +43,26 @@ const logger = createLogger('filterer');
 
 const FILTER_SLICE_MS = 8;
 
+const CAM_FALLBACK_QUALITIES = new Set(['CAM', 'TS', 'TC', 'SCR']);
+
+/**
+ * Whether a matching filter scoped to `requestTypes` applies to `(type, isAnime)`.
+ * Anime movies are both `anime` and `movie`, so selecting either applies; anime
+ * series require `'anime'` so `['movie', 'series']` still skips them.
+ */
+export function requestMatchesTypes(
+  requestTypes: string[] | undefined,
+  type: string,
+  isAnime: boolean
+): boolean {
+  if (!requestTypes?.length) return true;
+  if (!isAnime) return requestTypes.includes(type);
+  return (
+    requestTypes.includes('anime') ||
+    (type === 'movie' && requestTypes.includes('movie'))
+  );
+}
+
 const releaseDateFormat = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
   month: 'short',
@@ -175,6 +195,11 @@ class StreamFilterer {
   private expressionRescuedIds = new Set<string>();
   /** filter() runs many times per request; the title caches key on identity. */
   private requestedTitleStrings = new WeakMap<ExtendedMetadata, string[]>();
+  /** Movie CAM/TS/TC/SCR streams rejected solely by quality filters, kept as fallback. */
+  private camFallbackStreams = new WeakMap<
+    StreamContext,
+    Map<string, ParsedStream>
+  >();
 
   constructor(userData: UserData) {
     this.userData = userData;
@@ -395,9 +420,35 @@ class StreamFilterer {
     return { filterDetails, includedDetails };
   }
 
+  public hasCamFallbackStreams(context: StreamContext): boolean {
+    return (this.camFallbackStreams.get(context)?.size ?? 0) > 0;
+  }
+
+  public consumeCamFallbackStreams(context: StreamContext): ParsedStream[] {
+    const map = this.camFallbackStreams.get(context);
+    if (!map || map.size === 0) return [];
+    const streams = Array.from(map.values());
+    map.clear();
+    return streams;
+  }
+
+  private recordCamFallbackStream(
+    context: StreamContext,
+    stream: ParsedStream
+  ): void {
+    if (this.suppressStatistics) return;
+    let map = this.camFallbackStreams.get(context);
+    if (!map) {
+      map = new Map();
+      this.camFallbackStreams.set(context, map);
+    }
+    map.set(stream.id, stream);
+  }
+
   public async filter(
     streams: ParsedStream[],
-    context: StreamContext
+    context: StreamContext,
+    options?: { allowCamFallback?: boolean }
   ): Promise<ParsedStream[]> {
     const { type, id, parsedId, isAnime } = context;
 
@@ -930,9 +981,7 @@ class StreamFilterer {
 
       let streamTitle = stream.parsedFile?.title;
       if (
-        titleMatchingOptions.requestTypes?.length &&
-        (!titleMatchingOptions.requestTypes.includes(type) ||
-          (isAnime && !titleMatchingOptions.requestTypes.includes('anime')))
+        !requestMatchesTypes(titleMatchingOptions.requestTypes, type, isAnime)
       ) {
         return true;
       }
@@ -1051,10 +1100,11 @@ class StreamFilterer {
         return true;
       }
       if (
-        episodeTitleMatchingOptions.requestTypes?.length &&
-        (!episodeTitleMatchingOptions.requestTypes.includes(type) ||
-          (isAnime &&
-            !episodeTitleMatchingOptions.requestTypes.includes('anime')))
+        !requestMatchesTypes(
+          episodeTitleMatchingOptions.requestTypes,
+          type,
+          isAnime
+        )
       ) {
         return true;
       }
@@ -1088,9 +1138,7 @@ class StreamFilterer {
       }
 
       if (
-        yearMatchingOptions.requestTypes?.length &&
-        (!yearMatchingOptions.requestTypes.includes(type) ||
-          (isAnime && !yearMatchingOptions.requestTypes.includes('anime')))
+        !requestMatchesTypes(yearMatchingOptions.requestTypes, type, isAnime)
       ) {
         return true;
       }
@@ -1215,10 +1263,11 @@ class StreamFilterer {
         : undefined;
 
       if (
-        seasonEpisodeMatchingOptions.requestTypes?.length &&
-        (!seasonEpisodeMatchingOptions.requestTypes.includes(type) ||
-          (isAnime &&
-            !seasonEpisodeMatchingOptions.requestTypes.includes('anime')))
+        !requestMatchesTypes(
+          seasonEpisodeMatchingOptions.requestTypes,
+          type,
+          isAnime
+        )
       ) {
         return true;
       }
@@ -1639,11 +1688,100 @@ class StreamFilterer {
         shouldPassthroughStage(stream, 'subtitle') ||
         isPendingServiceWrapResolution;
 
+      if (shouldPassthroughStage(stream, 'filter')) {
+        this.incrementIncludedReason('passthrough', stream.addon.name);
+        return true;
+      }
+
+      // info type streams can bypass remaining filters
+      if (stream.type === 'info') {
+        this.incrementIncludedReason('streamType', 'info');
+        return true;
+      }
+
+      // Non-file stream types (http/live/youtube/external) explicitly included
+      // may not carry release filenames, so let them bypass filename matching.
+      if (
+        this.userData.includedStreamTypes?.includes(stream.type) &&
+        !['debrid', 'usenet', 'p2p'].includes(stream.type)
+      ) {
+        this.incrementIncludedReason('streamType', stream.type);
+        return true;
+      }
+
+      // Run identity matching before included* attribute rules so an attribute
+      // include (e.g. Japanese audio or 1080p) cannot rescue the wrong title,
+      // wrong year, or a TV episode on a movie request.
+      if (!shouldPassthroughStage(stream, 'year')) {
+        const _ymStart = Date.now();
+        const _ymResult = performYearMatch(stream);
+        accumPhase(phases.yearMatch, Date.now() - _ymStart);
+        if (!_ymResult) {
+          this.incrementRemovalReason(
+            'yearMatching',
+            `${stream.parsedFile?.title || 'Unknown Title'} - ${stream.parsedFile?.year || 'Unknown Year'}`
+          );
+          return false;
+        }
+      }
+
+      if (!shouldPassthroughStage(stream, 'episode')) {
+        const _seStart = Date.now();
+        const _seResult = performSeasonEpisodeMatch(stream);
+        accumPhase(phases.seasonEpisodeMatch, Date.now() - _seStart);
+        if (!_seResult) {
+          const pad = (n: number) => n.toString().padStart(2, '0');
+          const s = stream.parsedFile?.seasons;
+          const e = stream.parsedFile?.episodes;
+          const formattedSeasonString = s?.length
+            ? `S${pad(s[0])}${s.length > 1 ? `-${pad(s[s.length - 1])}` : ''}`
+            : undefined;
+          const formattedEpisodeString = e?.length
+            ? `E${pad(e[0])}${e.length > 1 ? `-${pad(e[e.length - 1])}` : ''}`
+            : undefined;
+          const seasonEpisode = [
+            formattedSeasonString,
+            formattedEpisodeString,
+          ].filter(Boolean);
+          const detail =
+            stream.parsedFile?.title +
+            ' ' +
+            (seasonEpisode?.join(' • ') || 'Unknown');
+
+          this.incrementRemovalReason('seasonEpisodeMatching', detail);
+          return false;
+        }
+      }
+
+      if (!shouldPassthroughStage(stream, 'episode')) {
+        if (!performEpisodeTitleMatch(stream)) {
+          this.incrementRemovalReason(
+            'episodeTitleMatching',
+            `${stream.parsedFile?.title || 'Unknown Title'} - ${stream.parsedFile?.episodeTitle}`
+          );
+          return false;
+        }
+      }
+
+      if (!shouldPassthroughStage(stream, 'title')) {
+        const _tmStart = Date.now();
+        const _tmResult = performTitleMatch(stream);
+        accumPhase(phases.titleMatch, Date.now() - _tmStart);
+        if (!_tmResult) {
+          this.incrementRemovalReason(
+            'titleMatching',
+            `${stream.parsedFile?.title || 'Unknown Title'}${stream.parsedFile?.country ? ` (${stream.parsedFile.country})` : ''}${type === 'movie' ? ` - (${stream.parsedFile?.year || 'Unknown Year'})` : ''}`
+          );
+          return false;
+        }
+      }
+
       if (originalLanguage && LANGUAGES.includes(originalLanguage as any)) {
         if (
           file?.languages &&
           file?.languages.length > 0 &&
-          file?.languages.includes(originalLanguage)
+          file?.languages.includes(originalLanguage) &&
+          !file.languages.includes('Original')
         ) {
           file.languages.push('Original');
         }
@@ -1652,7 +1790,8 @@ class StreamFilterer {
       // HDR+DV
       if (
         file?.visualTags?.some((tag) => tag.startsWith('HDR')) &&
-        file?.visualTags?.some((tag) => tag.startsWith('DV'))
+        file?.visualTags?.some((tag) => tag.startsWith('DV')) &&
+        !file.visualTags.includes('HDR+DV')
       ) {
         const hdrIndex = file?.visualTags?.findIndex((tag) =>
           tag.startsWith('HDR')
@@ -1666,21 +1805,18 @@ class StreamFilterer {
       // DV Only
       if (
         file?.visualTags?.some((tag) => tag.startsWith('DV')) &&
-        !file?.visualTags?.some((tag) => tag.startsWith('HDR'))
+        !file?.visualTags?.some((tag) => tag.startsWith('HDR')) &&
+        !file.visualTags.includes('DV Only')
       ) {
         file?.visualTags?.push('DV Only');
       }
       // HDR Only
       if (
         file?.visualTags?.some((tag) => tag.startsWith('HDR')) &&
-        !file?.visualTags?.some((tag) => tag.startsWith('DV'))
+        !file?.visualTags?.some((tag) => tag.startsWith('DV')) &&
+        !file.visualTags.includes('HDR Only')
       ) {
         file?.visualTags?.push('HDR Only');
-      }
-
-      if (shouldPassthroughStage(stream, 'filter')) {
-        this.incrementIncludedReason('passthrough', stream.addon.name);
-        return true;
       }
 
       // carry out include checks first
@@ -1907,12 +2043,6 @@ class StreamFilterer {
         return false;
       }
 
-      // info type streams can bypass remaining filters
-      if (stream.type === 'info') {
-        this.incrementIncludedReason('streamType', 'info');
-        return true;
-      }
-
       // Resolutions
       if (
         this.userData.excludedResolutions?.includes(
@@ -1941,16 +2071,38 @@ class StreamFilterer {
       }
 
       // Qualities
+      const isCamFallbackCandidate =
+        type === 'movie' &&
+        !options?.allowCamFallback &&
+        !!file?.quality &&
+        CAM_FALLBACK_QUALITIES.has(file.quality);
+      let camQualityRejection:
+        | { reason: 'excludedQuality' | 'requiredQuality'; detail: string }
+        | undefined;
+
       if (
         this.userData.excludedQualities?.includes(
           (file?.quality || 'Unknown') as any
         )
       ) {
-        this.incrementRemovalReason(
-          'excludedQuality',
-          file?.quality || 'Unknown'
-        );
-        return false;
+        if (
+          options?.allowCamFallback &&
+          file?.quality &&
+          CAM_FALLBACK_QUALITIES.has(file.quality)
+        ) {
+          // Rescued CAM fallback re-filtered after service wrapping
+        } else if (isCamFallbackCandidate) {
+          camQualityRejection = {
+            reason: 'excludedQuality',
+            detail: file.quality!,
+          };
+        } else {
+          this.incrementRemovalReason(
+            'excludedQuality',
+            file?.quality || 'Unknown'
+          );
+          return false;
+        }
       }
 
       if (
@@ -1960,11 +2112,24 @@ class StreamFilterer {
           (file?.quality || 'Unknown') as any
         )
       ) {
-        this.incrementRemovalReason(
-          'requiredQuality',
-          file?.quality || 'Unknown'
-        );
-        return false;
+        if (
+          options?.allowCamFallback &&
+          file?.quality &&
+          CAM_FALLBACK_QUALITIES.has(file.quality)
+        ) {
+          // Rescued CAM fallback re-filtered after service wrapping
+        } else if (isCamFallbackCandidate) {
+          camQualityRejection ??= {
+            reason: 'requiredQuality',
+            detail: file.quality!,
+          };
+        } else {
+          this.incrementRemovalReason(
+            'requiredQuality',
+            file?.quality || 'Unknown'
+          );
+          return false;
+        }
       }
 
       // encode
@@ -2353,70 +2518,6 @@ class StreamFilterer {
         return false;
       }
 
-      if (!shouldPassthroughStage(stream, 'year')) {
-        const _ymStart = Date.now();
-        const _ymResult = performYearMatch(stream);
-        accumPhase(phases.yearMatch, Date.now() - _ymStart);
-        if (!_ymResult) {
-          this.incrementRemovalReason(
-            'yearMatching',
-            `${stream.parsedFile?.title || 'Unknown Title'} - ${stream.parsedFile?.year || 'Unknown Year'}`
-          );
-          return false;
-        }
-      }
-
-      if (!shouldPassthroughStage(stream, 'episode')) {
-        const _seStart = Date.now();
-        const _seResult = performSeasonEpisodeMatch(stream);
-        accumPhase(phases.seasonEpisodeMatch, Date.now() - _seStart);
-        if (!_seResult) {
-          const pad = (n: number) => n.toString().padStart(2, '0');
-          const s = stream.parsedFile?.seasons;
-          const e = stream.parsedFile?.episodes;
-          const formattedSeasonString = s?.length
-            ? `S${pad(s[0])}${s.length > 1 ? `-${pad(s[s.length - 1])}` : ''}`
-            : undefined;
-          const formattedEpisodeString = e?.length
-            ? `E${pad(e[0])}${e.length > 1 ? `-${pad(e[e.length - 1])}` : ''}`
-            : undefined;
-          const seasonEpisode = [
-            formattedSeasonString,
-            formattedEpisodeString,
-          ].filter(Boolean);
-          const detail =
-            stream.parsedFile?.title +
-            ' ' +
-            (seasonEpisode?.join(' • ') || 'Unknown');
-
-          this.incrementRemovalReason('seasonEpisodeMatching', detail);
-          return false;
-        }
-      }
-
-      if (!shouldPassthroughStage(stream, 'episode')) {
-        if (!performEpisodeTitleMatch(stream)) {
-          this.incrementRemovalReason(
-            'episodeTitleMatching',
-            `${stream.parsedFile?.title || 'Unknown Title'} - ${stream.parsedFile?.episodeTitle}`
-          );
-          return false;
-        }
-      }
-
-      if (!shouldPassthroughStage(stream, 'title')) {
-        const _tmStart = Date.now();
-        const _tmResult = performTitleMatch(stream);
-        accumPhase(phases.titleMatch, Date.now() - _tmStart);
-        if (!_tmResult) {
-          this.incrementRemovalReason(
-            'titleMatching',
-            `${stream.parsedFile?.title || 'Unknown Title'}${stream.parsedFile?.country ? ` (${stream.parsedFile.country})` : ''}${type === 'movie' ? ` - (${stream.parsedFile?.year || 'Unknown Year'})` : ''}`
-          );
-          return false;
-        }
-      }
-
       const globalSizeRange = this.userData.size?.global;
       const resolutionSizeRange = stream.parsedFile?.resolution
         ? // @ts-ignore
@@ -2510,6 +2611,15 @@ class StreamFilterer {
           );
           return false;
         }
+      }
+
+      if (camQualityRejection) {
+        this.incrementRemovalReason(
+          camQualityRejection.reason,
+          camQualityRejection.detail
+        );
+        this.recordCamFallbackStream(context, stream);
+        return false;
       }
 
       return true;
