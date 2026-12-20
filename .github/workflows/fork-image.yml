@@ -7,6 +7,7 @@ name: Fork image
 #   test, and only then push the rebased branch and build. A conflict or a
 #   failing test fails the run and leaves the branch and image untouched.
 #   A night with nothing new upstream builds nothing.
+#   Upstream workflow changes require a reviewed maintainer sync.
 
 on:
   push:
@@ -55,6 +56,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           before=$(git rev-parse HEAD)
           git rebase upstream/main
+          if ! git diff --quiet "$before" HEAD -- .github/workflows/; then
+            echo "::error::Upstream changes GitHub Actions workflows. Review and sync the upstream changes as a maintainer; no branch or image was updated."
+            git diff --name-status "$before" HEAD -- .github/workflows/
+            exit 1
+          fi
           if [ "$(git rev-parse HEAD)" = "$before" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
